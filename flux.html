@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PROJECT FLUX | Kinetic Particle System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Rajdhani:wght@500&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Orbitron', sans-serif; }
+        canvas { display: block; }
+        
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 2rem;
+        }
+        
+        .interactive { pointer-events: auto; }
+
+        /* Buttons */
+        .flux-btn {
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            padding: 10px 20px;
+            font-family: 'Rajdhani', sans-serif;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            transition: all 0.3s ease;
+            backdrop-filter: blur(5px);
+            clip-path: polygon(10% 0, 100% 0, 100% 70%, 90% 100%, 0 100%, 0 30%);
+        }
+        
+        .flux-btn:hover {
+            background: rgba(0, 255, 255, 0.2);
+            border-color: #00ffff;
+            text-shadow: 0 0 8px #00ffff;
+            transform: translateY(-2px);
+        }
+        
+        .flux-btn.active {
+            background: #00ffff;
+            color: #000;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.5);
+        }
+
+        /* Title Glow */
+        .neon-title {
+            text-shadow: 0 0 20px rgba(0, 255, 255, 0.6);
+        }
+    </style>
+    
+    <!-- Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <!-- Header -->
+        <div class="text-center md:text-left">
+            <h1 class="text-4xl md:text-6xl font-bold text-white neon-title mb-2">PROJECT FLUX</h1>
+            <p class="text-cyan-400 text-xs md:text-sm tracking-[0.3em] font-mono">KINETIC PARTICLE SIMULATION // 10,000 UNITS</p>
+        </div>
+
+        <!-- Controls -->
+        <div class="flex flex-wrap justify-center gap-4 interactive mb-8">
+            <button class="flux-btn active" onclick="morphTo('cube', this)">CUBE</button>
+            <button class="flux-btn" onclick="morphTo('sphere', this)">SPHERE</button>
+            <button class="flux-btn" onclick="morphTo('helix', this)">HELIX</button>
+            <button class="flux-btn" onclick="morphTo('grid', this)">GRID</button>
+            <button class="flux-btn" onclick="morphTo('chaos', this)">CHAOS</button>
+        </div>
+        
+        <!-- Footer Instructions -->
+        <div class="absolute bottom-4 right-4 text-right text-gray-500 text-xs font-mono hidden md:block">
+            MOUSE: DISTORT FIELD<br>
+            CLICK + DRAG: ROTATE<br>
+            SCROLL: ZOOM
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- CONFIG ---
+        const COUNT = 10000; // Number of particles
+        const DUMMY = new THREE.Object3D();
+        const COLOR_PALETTE = [0x00ffff, 0xff00ff, 0x00ff00, 0xffffff];
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050505);
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 40);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- POST PROCESSING ---
+        const composer = new EffectComposer(renderer);
+        const renderPass = new RenderPass(scene, camera);
+        composer.addPass(renderPass);
+
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.1;
+        bloomPass.strength = 1.5;
+        bloomPass.radius = 0.5;
+        composer.addPass(bloomPass);
+
+        // --- LIGHTS ---
+        // While particles are unlit, lights affect the shininess if we used StandardMaterial
+        // We stick to BasicMaterial/colors for high performance neon look
+        
+        // --- PARTICLES (INSTANCED MESH) ---
+        // Using simple cubes is faster than spheres for 10k instances
+        const geometry = new THREE.BoxGeometry(0.15, 0.15, 0.15);
+        const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const mesh = new THREE.InstancedMesh(geometry, material, COUNT);
+        scene.add(mesh);
+
+        // --- DATA ARRAYS ---
+        const positions = []; // Current positions [x,y,z, x,y,z...]
+        const targets = [];   // Target positions
+        const speeds = [];    // Random speed per particle
+        const colors = [];
+
+        // Initialize Arrays
+        for(let i = 0; i < COUNT; i++) {
+            // Start random
+            positions.push((Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50);
+            targets.push(0, 0, 0);
+            speeds.push(Math.random() * 0.05 + 0.02);
+            
+            // Color per instance
+            const color = new THREE.Color(COLOR_PALETTE[Math.floor(Math.random() * COLOR_PALETTE.length)]);
+            mesh.setColorAt(i, color);
+        }
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceColor.needsUpdate = true; // Apply colors
+
+        // --- SHAPE GENERATORS ---
+        
+        function setTargetCube() {
+            const size = 10;
+            const half = size / 2;
+            const step = size / Math.pow(COUNT, 1/3); // rough distribution
+            
+            // Just scatter them randomly within a cube volume for cleaner look than perfect grid
+            for (let i = 0; i < COUNT; i++) {
+                targets[i * 3] = (Math.random() - 0.5) * size;
+                targets[i * 3 + 1] = (Math.random() - 0.5) * size;
+                targets[i * 3 + 2] = (Math.random() - 0.5) * size;
+            }
+        }
+
+        function setTargetSphere() {
+            const radius = 8;
+            for (let i = 0; i < COUNT; i++) {
+                const phi = Math.acos(-1 + (2 * i) / COUNT);
+                const theta = Math.sqrt(COUNT * Math.PI) * phi;
+                
+                targets[i * 3] = radius * Math.cos(theta) * Math.sin(phi);
+                targets[i * 3 + 1] = radius * Math.sin(theta) * Math.sin(phi);
+                targets[i * 3 + 2] = radius * Math.cos(phi);
+            }
+        }
+
+        function setTargetHelix() {
+            const radius = 6;
+            const height = 20;
+            const turns = 5;
+            for(let i = 0; i < COUNT; i++) {
+                const angle = (i / COUNT) * Math.PI * 2 * turns;
+                const y = (i / COUNT) * height - height/2;
+                
+                // Add some thickness/randomness to the ribbon
+                const r = radius + (Math.random() - 0.5); 
+                
+                targets[i * 3] = Math.cos(angle) * r;
+                targets[i * 3 + 1] = y;
+                targets[i * 3 + 2] = Math.sin(angle) * r;
+            }
+        }
+
+        function setTargetGrid() {
+            const spacing = 1.5;
+            const cols = Math.floor(Math.sqrt(COUNT));
+            const offset = (cols * spacing) / 2;
+            
+            for(let i = 0; i < COUNT; i++) {
+                const x = (i % cols) * spacing - offset;
+                const z = (Math.floor(i / cols)) * spacing - offset;
+                
+                // Sine wave floor
+                const y = Math.sin(x * 0.2) * Math.cos(z * 0.2) * 2 - 5;
+                
+                targets[i * 3] = x;
+                targets[i * 3 + 1] = y;
+                targets[i * 3 + 2] = z;
+            }
+        }
+
+        function setTargetChaos() {
+            for(let i = 0; i < COUNT; i++) {
+                targets[i * 3] = (Math.random() - 0.5) * 40;
+                targets[i * 3 + 1] = (Math.random() - 0.5) * 40;
+                targets[i * 3 + 2] = (Math.random() - 0.5) * 40;
+            }
+        }
+
+        // Set initial shape
+        setTargetCube();
+
+        // --- MOUSE INTERACTION ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2(9999, 9999); // Start off screen
+        const mousePlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0); // Plane to raycast against
+        const mousePos3D = new THREE.Vector3();
+
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            
+            // Unproject mouse to 3D world position on a plane
+            raycaster.setFromCamera(mouse, camera);
+            raycaster.ray.intersectPlane(mousePlane, mousePos3D);
+        });
+
+        // --- ANIMATION LOOP ---
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 1.0;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            controls.update();
+
+            // Update Particles
+            for (let i = 0; i < COUNT; i++) {
+                const ix = i * 3;
+                const iy = i * 3 + 1;
+                const iz = i * 3 + 2;
+
+                // 1. Move towards target (Lerp)
+                const tx = targets[ix];
+                const ty = targets[iy];
+                const tz = targets[iz];
+
+                // Ease factor
+                const ease = speeds[i];
+
+                positions[ix] += (tx - positions[ix]) * ease;
+                positions[iy] += (ty - positions[iy]) * ease;
+                positions[iz] += (tz - positions[iz]) * ease;
+
+                // 2. Mouse Repulsion (Force Field)
+                // Distance between particle and mouse
+                const dx = positions[ix] - mousePos3D.x;
+                const dy = positions[iy] - mousePos3D.y;
+                const dz = positions[iz] - mousePos3D.z;
+                const distSq = dx*dx + dy*dy + dz*dz;
+                
+                // If close, push away
+                if (distSq < 25) { // Radius of influence squared
+                    const force = (25 - distSq) * 0.2; // Strength
+                    positions[ix] += dx * force;
+                    positions[iy] += dy * force;
+                    positions[iz] += dz * force;
+                }
+
+                // 3. Update Matrix
+                DUMMY.position.set(positions[ix], positions[iy], positions[iz]);
+                
+                // Optional: Scale based on distance to center for effect
+                // const s = Math.max(0.1, 1 - (Math.sqrt(positions[ix]**2)/20));
+                // DUMMY.scale.setScalar(s); 
+                
+                DUMMY.updateMatrix();
+                mesh.setMatrixAt(i, DUMMY.matrix);
+            }
+
+            mesh.instanceMatrix.needsUpdate = true;
+            
+            // Make mouse plane always face camera for accurate raycasting
+            mousePlane.normal.copy(camera.position).normalize();
+
+            composer.render();
+        }
+
+        // --- RESIZE ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- UI BINDING ---
+        window.morphTo = (shape, btn) => {
+            // Update Active Button
+            document.querySelectorAll('.flux-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+
+            // Switch Shape
+            switch(shape) {
+                case 'cube': setTargetCube(); break;
+                case 'sphere': setTargetSphere(); break;
+                case 'helix': setTargetHelix(); break;
+                case 'grid': setTargetGrid(); break;
+                case 'chaos': setTargetChaos(); break;
+            }
+        };
+
+        animate();
+    </script>
+</body>
+</html>
